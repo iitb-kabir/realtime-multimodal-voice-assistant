@@ -66,7 +66,7 @@ A checkpoint saved as `asr-moonshine/` also works without setting `MOONSHINE_MOD
 
 ## Latency and validation
 
-The target is **under 500 ms** from the browser's last detected speech block to the first WAV received, with interruption **within 150 ms**. Typed timing starts at submission. For spoken turns the **First WAV** display applies a −150 ms offset. Use its tooltip or the diagnostic `first_audio_ms` field for the measured time and for all target checks.
+The target is **under 500 ms** from the browser's last detected speech block to the first WAV received, with interruption **within 150 ms**. Typed timing starts at submission. For threshold checks, use the measured time in the **First WAV** tooltip or the diagnostic `first_audio_ms` field.
 
 The CTranslate2 build replayed recorded questions and object frames through Chromium on a shared RTX A6000. Each identification and swap answer was correct. The scene questions sometimes had transcription errors such as “Heart changed” but still produced the expected swap answer.
 

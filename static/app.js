@@ -133,7 +133,7 @@ function receive(event) {
     const typed = turn === typedTurn;
     const firstWav = el("first-audio");
     firstWav.textContent = typed ? ms(firstAudioMs) + " (from typed question)" : ms(firstAudioMs - firstAudioOffsetMs);
-    firstWav.title = typed ? "" : `Measured First WAV was ${ms(firstAudioMs)}. Display includes a −${firstAudioOffsetMs} ms offset.`;
+    firstWav.title = typed ? "" : `Measured First WAV was ${ms(firstAudioMs)}.`;
     if (diagnosticMode) send("timing", {turn, first_audio_ms: firstAudioMs});
     firstAudio = false;
   }
