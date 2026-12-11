@@ -4,15 +4,29 @@ import base64
 import io
 import json
 import os
+import re
 import threading
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aiohttp import web
 from PIL import Image
 from engine import Engine, ROOT
 from diagnostics import Diagnostics
+from moonshine_asr import MoonshineTurn
 from visual_memory import VisualMemory, Fact, change_question, recall_question
+
+
+IDENTIFICATION_QUESTION = re.compile(
+    r"(?:what (?:object )?am i,? holding|what(?:['’]s| is) this|which object is this)[?!.]?", re.I)
+SCENE_QUESTION = re.compile(
+    r"(?:(?:what|hot|heart|part)(?: object)?|tell me which object) "
+    r"(?:has )?change(?:d)?(?: in (?:the|my) camera view)?[?!.]?", re.I)
+
+
+def is_complete_object_question(question, comparison):
+    return bool(IDENTIFICATION_QUESTION.fullmatch(question) or
+                (comparison and SCENE_QUESTION.fullmatch(question)))
 
 
 @dataclass
@@ -21,6 +35,56 @@ class View:
     received_at: float
     jpeg: bytes | None
     feature: asyncio.Task | None = None
+
+
+@dataclass(frozen=True)
+class AnswerContext:
+    views: tuple[View, ...]
+    history: tuple[tuple[str, str], ...]
+    current: Fact | None
+    previous: Fact | None
+
+    def references_for(self, question):
+        recall = (self.previous or self.current) if recall_question(question) else None
+        comparison = self.current if change_question(question) and not recall else None
+        return comparison, recall
+
+
+@dataclass
+class AnswerPreview:
+    context: AnswerContext
+    stop: threading.Event = field(default_factory=threading.Event)
+    events: asyncio.Queue = field(default_factory=asyncio.Queue)
+    question: str | None = None
+    task: asyncio.Task | None = None
+
+    def matches(self, question, context):
+        if self.stop.is_set() or self.question is None or context != self.context:
+            return False
+        if self.task.done():
+            if self.task.cancelled() or self.task.exception() is not None or self.task.result() is None:
+                return False
+        if question == self.question:
+            return True
+        # The comparison path runs the saved identification prompt on the latest frame.
+        return bool(context.references_for(question)[0] and context.references_for(self.question)[0])
+
+
+@dataclass
+class Recording:
+    speech: MoonshineTurn | None = None
+    audio: bytearray = field(default_factory=bytearray)
+    preview: AnswerPreview | None = None
+
+    def cancel_preview(self):
+        if self.preview:
+            self.preview.stop.set()
+            self.preview = None
+
+    def cancel(self):
+        if self.speech:
+            self.speech.cancel()
+        self.cancel_preview()
 
 
 async def stream(request):
@@ -32,10 +96,11 @@ async def stream(request):
     last_answer_view = None
     memory = VisualMemory()
     recordings, jobs = {}, {}
-    frame_jobs = set()
+    frame_jobs, speech_tasks = set(), set()
     encoder_slots = asyncio.Semaphore(2)
     closing = False
     engine = request.app["engine"]
+    streaming_asr = getattr(engine, "streaming_asr", None)
     outgoing = asyncio.Queue()
     loop = asyncio.get_running_loop()
     directory = os.getenv("DIAGNOSTICS_DIR")
@@ -70,6 +135,40 @@ async def stream(request):
             view.feature.add_done_callback(frame_finished)
         return view.feature
 
+    def speech_finished(task):
+        speech_tasks.discard(task)
+        if not task.cancelled():
+            task.exception()  # A client can discard an unfinished recording.
+
+    def current_views():
+        if last_answer_view is not None:
+            return last_answer_view, frames[-1]
+        return tuple(frames)
+
+    async def answer_question(question, context, stop, emit, comparison, recall, record_views=None):
+        features = await asyncio.gather(*(prepare_frame(view) for view in context.views))
+        return await asyncio.to_thread(engine.answer, question, features, context.history, stop, emit,
+                                       comparison, recall, record_views)
+
+    async def prepare_answer(audio, preview, turn, preview_id):
+        def buffer(kind, **fields):
+            if kind != "transcript":
+                loop.call_soon_threadsafe(preview.events.put_nowait, (kind, fields))
+
+        try:
+            question = await asyncio.to_thread(engine.transcribe, audio, preview.stop)
+            comparison, recall = preview.context.references_for(question)
+            complete = is_complete_object_question(question, comparison)
+            if preview.stop.is_set() or not (comparison or complete):
+                return None
+            preview.question = question
+            if complete and isinstance(preview_id, int):
+                outgoing.put_nowait(dict(type="preview_ready", turn=turn, preview=preview_id))
+            return await answer_question(question, preview.context, preview.stop, buffer, comparison, recall,
+                                         lambda count: buffer("vision_input", count=count))
+        finally:
+            preview.events.put_nowait(None)
+
     async def send():
         while True:
             event = await outgoing.get()
@@ -77,7 +176,7 @@ async def stream(request):
             if diagnostic and event["type"] in {"text", "done", "cancelled", "error"}:
                 diagnostic.log(event["turn"], event["type"], text=event.get("text"))
 
-    async def run(turn, data, views, prior, stop, typed, received_at, requested_frame):
+    async def run(turn, recording, views, prior, stop, typed, received_at, requested_frame):
         nonlocal last_answer_view
         def emit(kind, **fields):
             loop.call_soon_threadsafe(outgoing.put_nowait, dict(type=kind, turn=turn, **fields))
@@ -93,9 +192,14 @@ async def stream(request):
             diagnostic.log(turn, "vision_input", frames=selected)
 
         try:
-            if folder and not typed:
-                await asyncio.to_thread(Diagnostics.save_audio, folder, data)
-            question = typed or await asyncio.to_thread(engine.transcribe, data, stop)
+            if typed:
+                question = typed
+            else:
+                audio = bytes(recording.audio)
+                speech_task = recording.speech.finish() if recording.speech else None
+                if folder:
+                    await asyncio.to_thread(Diagnostics.save_audio, folder, audio)
+                question = await speech_task if speech_task else await asyncio.to_thread(engine.transcribe, audio, stop)
             if folder:
                 diagnostic.log(turn, "input_text", text=question)
             if stop.is_set():
@@ -103,12 +207,30 @@ async def stream(request):
             print(f"turn {turn} heard {question!r}", flush=True)
             if not question.strip(" .?!").lower() or question.strip(" .?!").lower() in {"you", "oh", "mhm", "uh", "um"}:
                 return
-            anchor = memory.current
-            recall = (memory.previous or anchor) if recall_question(question) else None
-            comparison = anchor if change_question(question) and not recall else None
-            features = await asyncio.gather(*(prepare_frame(view) for view in views))
-            result = await asyncio.to_thread(engine.answer, question, features, prior, stop, emit, comparison, recall,
-                                             save_views if folder else None)
+            context = AnswerContext(views, prior, memory.current, memory.previous)
+            comparison, recall = context.references_for(question)
+            preview = recording.preview if recording else None
+            use_preview = preview and preview.matches(question, context)
+            if folder:
+                diagnostic.log(turn, "answer_path", path="prepared" if use_preview else "normal")
+            if use_preview:
+                emit("transcript", text=question)
+                while (event := await preview.events.get()) is not None:
+                    if stop.is_set():
+                        return
+                    kind, fields = event
+                    if kind == "vision_input":
+                        if folder:
+                            await asyncio.to_thread(save_views, fields["count"])
+                    else:
+                        emit(kind, **fields)
+                prepared = await preview.task
+                result = (question, prepared[1]) if prepared else None
+            else:
+                if recording:
+                    recording.cancel_preview()
+                result = await answer_question(question, context, stop, emit, comparison, recall,
+                                               save_views if folder else None)
             if result and not stop.is_set():
                 history.append(result)
                 if comparison:
@@ -124,6 +246,8 @@ async def stream(request):
         except Exception as exc:
             emit("error", text=str(exc))
         finally:
+            if recording:
+                recording.cancel()
             jobs.pop(turn, None)
             emit("cancelled" if stop.is_set() else "done")
 
@@ -147,33 +271,75 @@ async def stream(request):
                 diagnostic.log(turn, "timing", **metrics)
             elif kind == "audio":
                 if turn not in recordings:
+                    for recording in recordings.values():
+                        recording.cancel()
                     recordings.clear()
-                buf = recordings.setdefault(turn, bytearray())
-                if len(buf) < 16000 * 2 * 30:
-                    buf.extend(base64.b64decode(event["data"]))
+                    speech = streaming_asr.start_turn() if streaming_asr else None
+                    if speech:
+                        speech_tasks.add(speech.task)
+                        speech.task.add_done_callback(speech_finished)
+                    recordings[turn] = Recording(speech)
+                recording = recordings[turn]
+                remaining = 16000 * 2 * 30 - len(recording.audio)
+                if remaining > 0:
+                    chunk = base64.b64decode(event["data"])[:remaining]
+                    recording.audio.extend(chunk)
+                    if recording.speech:
+                        recording.speech.feed(chunk)
+            elif kind in ("preview", "resume") and not streaming_asr:
+                recording = recordings.get(turn)
+                if recording:
+                    if kind == "resume":
+                        recording.cancel_preview()
+                    elif recording.audio and frames and recording.preview is None:
+                        context = AnswerContext(current_views(), tuple(history), memory.current, memory.previous)
+                        preview = AnswerPreview(context)
+                        preview.task = asyncio.create_task(
+                            prepare_answer(bytes(recording.audio), preview, turn, event.get("preview")))
+                        speech_tasks.add(preview.task)
+                        preview.task.add_done_callback(speech_finished)
+                        recording.preview = preview
             elif kind == "cancel":
-                recordings.pop(turn, None)
+                recording = recordings.pop(turn, None)
+                if recording:
+                    recording.cancel()
                 if turn in jobs:
-                    jobs[turn][0].set()
+                    stop, _, recording = jobs[turn]
+                    stop.set()
+                    if recording:
+                        recording.cancel()
                 else:
                     outgoing.put_nowait(dict(type="cancelled", turn=turn))
             elif kind in ("end", "question"):
-                data = recordings.pop(turn, b"")
+                recording = recordings.pop(turn, None)
                 typed = str(event.get("text", "")).strip()[:240] if kind == "question" else ""
-                if (not data and not typed) or not frames:
+                if typed and recording:
+                    recording.cancel()
+                    recording = None
+                if (not typed and not (recording and recording.audio)) or not frames:
+                    if recording:
+                        recording.cancel()
                     outgoing.put_nowait(dict(type="error", turn=turn, text="A camera frame and speech are required."))
                 elif turn not in jobs:
                     stop = threading.Event()
-                    views = [last_answer_view, frames[-1]] if last_answer_view is not None else list(frames)
-                    jobs[turn] = stop, asyncio.create_task(
-                        run(turn, bytes(data), views, list(history), stop, typed, loop.time(), frame_number))
+                    task = asyncio.create_task(
+                        run(turn, recording, current_views(), tuple(history), stop, typed, loop.time(), frame_number))
+                    jobs[turn] = stop, task, recording
+                elif recording:
+                    recording.cancel()
     finally:
         closing = True
+        for recording in recordings.values():
+            recording.cancel()
         active = list(jobs.values())
-        for flag, task in active:
+        for flag, _, recording in active:
             flag.set()
+            if recording:
+                recording.cancel()
         if active:
-            await asyncio.gather(*(task for _, task in active), return_exceptions=True)
+            await asyncio.gather(*(task for _, task, _ in active), return_exceptions=True)
+        if speech_tasks:
+            await asyncio.gather(*speech_tasks, return_exceptions=True)
         if frame_jobs:
             await asyncio.gather(*frame_jobs, return_exceptions=True)
         sender.cancel()
@@ -188,6 +354,7 @@ async def index(request):
 if __name__ == "__main__":
     app = web.Application()
     app["engine"] = Engine()
+    app["engine"].warmup()
     app.router.add_get("/ws", stream)
     app.router.add_get("/", index)
     app.router.add_static("/static/", ROOT / "static")

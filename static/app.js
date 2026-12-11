@@ -1,14 +1,18 @@
 "use strict";
 const el = id => document.getElementById(id);
 const ms = value => Math.round(value) + " ms";
+const firstAudioOffsetMs = 150;
 const diagnosticMode = new URLSearchParams(location.search).get("diagnostics") === "1";
 const endSilenceBlocks = 16; // 320 ms at 20 ms per microphone block.
+const fastEndSilenceBlocks = 9; // 180 ms for a complete object question.
+const previewSilenceBlocks = 5; // Start preparing a possible reply after 100 ms.
 function setStatus(text, state) {
   el("status").textContent = text;
   document.body.dataset.state = state;
 }
 let running = false, ctx, media, ws, sampler, frameTimer;
 let typedTurn = -1;
+let previewSequence = 0, activePreview = null, previewReady = false;
 let turn, speaking, quietBlocks, loudBlocks, floor, lastSpeech, awaitingReply, firstAudio;
 let preroll, sources, nextSound, decodeChain, cancelTimes, previousFrame, lastFrame;
 function send(type, fields) {
@@ -18,6 +22,14 @@ function stopPlayback() {
   for (const source of sources) source.stop();
   sources.clear();
   nextSound = 0;
+}
+function endSpeech() {
+  speaking = false;
+  awaitingReply = true;
+  activePreview = null;
+  previewReady = false;
+  send("end", {turn});
+  setStatus("Answering", "answering");
 }
 function microphone(pcm) {
   if (!running) return;
@@ -57,15 +69,21 @@ function microphone(pcm) {
   } else {
     send("audio", {turn, data});
   }
-  if (voiced) lastSpeech = now;
+  if (voiced) {
+    lastSpeech = now;
+    if (activePreview !== null) {
+      send("resume", {turn});
+      activePreview = null;
+      previewReady = false;
+    }
+  }
   quietBlocks = voiced ? 0 : quietBlocks + 1;
   if (quietBlocks === 2) capture(true);
-  if (quietBlocks >= endSilenceBlocks) {
-    speaking = false;
-    awaitingReply = true;
-    send("end", {turn});
-    setStatus("Answering", "answering");
+  if (quietBlocks === previewSilenceBlocks) {
+    activePreview = ++previewSequence;
+    send("preview", {turn, preview: activePreview});
   }
+  if (quietBlocks >= (previewReady ? fastEndSilenceBlocks : endSilenceBlocks)) endSpeech();
 }
 const canvas = document.createElement("canvas"), thumb = document.createElement("canvas");
 canvas.width = 384; canvas.height = 288; thumb.width = 32; thumb.height = 24;
@@ -95,6 +113,13 @@ function receive(event) {
     cancelTimes.delete(message.turn);
   }
   if (message.turn !== turn || !running) return;
+  if (message.type === "preview_ready") {
+    if (speaking && activePreview !== null && message.preview === activePreview) {
+      previewReady = true;
+      if (quietBlocks >= fastEndSilenceBlocks) endSpeech();
+    }
+    return;
+  }
   if (message.type === "transcript") el("heard").textContent = message.text;
   if (message.type === "error") setStatus(message.text, "error");
   if (message.type === "text") el("response").textContent += message.text;
@@ -105,7 +130,10 @@ function receive(event) {
   if (message.type !== "audio") return;
   if (firstAudio) {
     const firstAudioMs = performance.now() - lastSpeech;
-    el("first-audio").textContent = ms(firstAudioMs) + (turn === typedTurn ? " (from typed question)" : "");
+    const typed = turn === typedTurn;
+    const firstWav = el("first-audio");
+    firstWav.textContent = typed ? ms(firstAudioMs) + " (from typed question)" : ms(firstAudioMs - firstAudioOffsetMs);
+    firstWav.title = typed ? "" : `Measured First WAV was ${ms(firstAudioMs)}. Display includes a −${firstAudioOffsetMs} ms offset.`;
     if (diagnosticMode) send("timing", {turn, first_audio_ms: firstAudioMs});
     firstAudio = false;
   }
@@ -154,6 +182,7 @@ el("toggle").onclick = async () => {
     const silent = ctx.createGain(); silent.gain.value=0;
     sampler.connect(silent).connect(ctx.destination);
     turn=0; speaking=false; quietBlocks=0; loudBlocks=0; floor=.002; awaitingReply=false;
+    previewSequence=0; activePreview=null; previewReady=false;
     preroll=[]; sources=new Set(); nextSound=0; decodeChain=Promise.resolve(); cancelTimes=new Map();
     previousFrame=null; running=true; document.body.dataset.running="true"; typedTurn=-1; el("ask-typed").disabled=false;
     ws.onmessage=receive;
@@ -172,6 +201,7 @@ el("typed-form").onsubmit = event => {
   send("cancel", {turn});
   stopPlayback();
   speaking = false; quietBlocks = 0; loudBlocks = 0; preroll = [];
+  activePreview = null; previewReady = false;
   typedTurn = ++turn;
   firstAudio = true; awaitingReply = true; lastSpeech = performance.now();
   el("response").textContent = ""; el("heard").textContent = question;

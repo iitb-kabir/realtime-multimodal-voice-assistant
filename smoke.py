@@ -44,9 +44,11 @@ async def check(url, runs, pcm, realtime, interrupt_audio=False):
             start = time.perf_counter()
             if realtime:
                 silence = base64.b64encode(bytes(640)).decode()
-                for _ in range(16):
+                for block in range(1, 17):
                     await asyncio.sleep(.020)
                     await ws.send_json(dict(type="audio", turn=turn, data=silence))
+                    if block == 6:
+                        await ws.send_json(dict(type="preview", turn=turn))
             endpoint = time.perf_counter()
             await ws.send_json(dict(type="end", turn=turn))
             row = dict(turn=turn, expected=color, text="", audio_bytes=0)

@@ -1,7 +1,9 @@
 vision/
 asr/
+asr-base-en/
+asr-base-en-ct2/
+asr-moonshine/
+.venv-whisper-ct2/
+.live-diagnostics/
 __pycache__/
 *.log
-asr-base-en/
-
-.live-diagnostics/

@@ -1,17 +1,20 @@
 """Offline streaming inference. All models stay warm across turns."""
 import base64
 import ctypes as C
+import io
 import os
 import queue
 import re
 import tempfile
 import threading
+import wave
 from pathlib import Path
 
 import numpy as np
 import torch
+from PIL import Image
 from transformers import (AutoProcessor, AutoModelForVision2Seq, WhisperForConditionalGeneration,
-                          WhisperConfig, WhisperProcessor, TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList)
+                          GenerationConfig, WhisperConfig, WhisperProcessor, TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList)
 from visual_memory import change_question, compare_labels
 
 ROOT = Path(__file__).resolve().parent
@@ -45,21 +48,57 @@ class StopOnEvent(StoppingCriteria):
 
 class Engine:
     def __init__(self):
+        backend = os.environ.get("ASR_BACKEND", "whisper")
+        if backend not in {"whisper", "moonshine"}:
+            raise ValueError("ASR_BACKEND must be whisper or moonshine")
         self.device = torch.device("cuda")
         self.dtype = torch.float16
         self.processor = AutoProcessor.from_pretrained(ROOT / "vision", do_image_splitting=False)
         self.model = AutoModelForVision2Seq.from_pretrained(ROOT / "vision", torch_dtype=self.dtype).to(self.device).eval()
+        self.tts = Flite()
+        self.lock = threading.Lock()
+        self.streaming_asr = None
+        if backend == "moonshine":
+            from moonshine_asr import MoonshineASR
+
+            checkpoint = (ROOT / os.environ.get("MOONSHINE_MODEL_DIR", "asr-moonshine")).resolve()
+            self.streaming_asr = MoonshineASR(checkpoint)
+        else:
+            self._load_whisper()
+
+    def warmup(self):
+        # Prime first-use CUDA kernels before accepting the first microphone turn.
+        stop = threading.Event()
+        question = "What am I holding?"
+        if self.streaming_asr is None:
+            with wave.open(io.BytesIO(self.tts.speak(question))) as wav:
+                self.transcribe(wav.readframes(wav.getnframes()), stop)
+        frame = self.encode_frame(Image.new("RGB", (384, 288)))
+        self.answer(question, (frame,), (), stop, lambda *args, **kwargs: None)
+
+    def _load_whisper(self):
         asr_dir = (ROOT / os.environ.get("ASR_DIR", "asr-base-en")).resolve()
         asr_config = WhisperConfig.from_pretrained(asr_dir)
         asr_identity = asr_config.name_or_path or asr_config.model_type
         self.asr_processor = WhisperProcessor.from_pretrained(asr_dir)
-        self.asr = WhisperForConditionalGeneration.from_pretrained(
-            asr_dir, config=asr_config, dtype=self.dtype).to(self.device).eval()
-        print(f"Whisper checkpoint {asr_dir} ({asr_identity}, "
-              f"{asr_config.encoder_layers} encoder / {asr_config.decoder_layers} decoder layers)", flush=True)
-        self.tts = Flite()
-        self.lock = threading.Lock()
         self.asr_lock = threading.Lock()
+        self.whisper_ct2 = None
+        runtime = "PyTorch CUDA"
+        if checkpoint := os.getenv("WHISPER_CT2_DIR"):
+            import ctranslate2
+
+            ct2_dir = (ROOT / checkpoint).resolve()
+            self.whisper_ct2 = ctranslate2.models.Whisper(str(ct2_dir), device="cuda", compute_type="float16")
+            config = GenerationConfig.from_pretrained(asr_dir)
+            self.whisper_prompt = [config.decoder_start_token_id, config.no_timestamps_token_id]
+            self.whisper_suppressed = config.suppress_tokens
+            runtime = f"CTranslate2 CUDA FP16 from {ct2_dir}"
+        else:
+            self.asr = WhisperForConditionalGeneration.from_pretrained(
+                asr_dir, config=asr_config, dtype=self.dtype).to(self.device).eval()
+        print(f"Whisper checkpoint {asr_dir} ({asr_identity}, "
+              f"{asr_config.encoder_layers} encoder / {asr_config.decoder_layers} decoder layers, "
+              f"{runtime})", flush=True)
 
     @torch.inference_mode()
     def encode_frame(self, image):
@@ -70,6 +109,19 @@ class Engine:
     @torch.inference_mode()
     def transcribe(self, audio, stop):
         samples = np.frombuffer(audio, dtype="<i2").astype("float32") / 32768
+        if self.whisper_ct2 is not None:
+            from ctranslate2 import StorageView
+
+            batch = self.asr_processor(samples, sampling_rate=16000, return_tensors="np")
+            features = StorageView.from_array(batch.input_features)
+            with self.asr_lock:
+                if stop.is_set():
+                    return ""
+                result = self.whisper_ct2.generate(features, [self.whisper_prompt], beam_size=1,
+                                                   max_length=80, suppress_tokens=self.whisper_suppressed)
+            if stop.is_set():
+                return ""
+            return self.asr_processor.tokenizer.decode(result[0].sequences_ids[0], skip_special_tokens=True).strip()
         batch = self.asr_processor(samples, sampling_rate=16000, return_tensors="pt", return_attention_mask=True)
         with self.asr_lock:
             if stop.is_set():
