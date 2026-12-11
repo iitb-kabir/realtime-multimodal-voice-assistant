@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Camera Voice Assistant</title>
+  <script src="/static/app.js" defer></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #101714; color: #eff5ef;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    main { width: min(58rem, 100% - 2rem); margin: 3rem auto; }
+    h1 { margin: 0 0 1rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
+    h2 { margin: 0 0 .65rem; font-size: 1.1rem; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-bottom: 1.25rem; }
+    button {
+      border: 0; border-radius: .55rem; padding: .65rem 1rem;
+      background: #b9ecab; color: #142519; font: inherit; font-weight: 650;
+      cursor: pointer;
+    }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+    #status { margin: 0; color: #c5d3c8; }
+    .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    video, section { border: 1px solid #34463a; border-radius: .75rem; }
+    video {
+      display: block; width: 100%; aspect-ratio: 4 / 3;
+      background: #090e0b; object-fit: contain;
+    }
+    section { min-width: 0; padding: 1rem; background: #1a241d; }
+    #response { margin: 0; min-height: 4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    dl { margin: 1rem 0 0; padding-top: .75rem; border-top: 1px solid #34463a; }
+    dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
+    dt { color: #c5d3c8; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    @media (max-width: 40rem) {
+      main { margin: 1.5rem auto; }
+      .panels { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Camera Voice Assistant</h1>
+    <div class="controls">
+      <button type="button" id="toggle">Start camera and mic</button>
+      <p id="status" role="status">Off</p>
+    </div>
+    <form id="typed-form"><label for="typed">Type a question</label> <input id="typed" maxlength="240" placeholder="What changed?" required><button id="ask-typed" disabled>Ask</button></form>
+    <div class="panels">
+      <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
+      <section aria-labelledby="response-heading">
+        <p>You asked: <span id="heard" aria-live="polite"></span></p><h2 id="response-heading">Assistant</h2>
+        <p id="response" aria-live="polite"></p>
+        <dl>
+          <div><dt>First WAV received</dt><dd id="first-audio">&mdash;</dd></div>
+          <div><dt>Local playback stopped</dt><dd id="local-cancel">&mdash;</dd></div>
+          <div><dt>Server cancellation confirmed</dt><dd id="server-cancel">&mdash;</dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,5 @@
+vision/
+asr/
+__pycache__/
+*.log
+asr-base-en/
