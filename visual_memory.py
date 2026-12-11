@@ -11,6 +11,20 @@ def recall_question(question):
     return bool(re.search(r"\b(previous|earlier|before|previously|used to)\b", question, re.I))
 
 
+def label_key(label):
+    key = " ".join(label.strip().rstrip(".!?").casefold().split())
+    if re.fullmatch(r"(?:(?:a|an|the) )?(?:phone|cell phone|smartphone)", key):
+        return "phone"
+    return key
+
+
+def compare_labels(previous, current):
+    if label_key(previous) == label_key(current):
+        return f"I still see the same thing: {current}"
+    previous = previous.strip().rstrip(".!?")
+    return f"Before: {previous}. Now: {current}"
+
+
 @dataclass(frozen=True)
 class Fact:
     prompt: str
@@ -26,7 +40,7 @@ class VisualMemory:
     def observe(self, question, answer):
         q = question.lower()
         label = answer.strip().strip(".!?")
-        if re.search(r"\bhow (hard|long|tightly|high|low)\b", q):
+        if re.search(r"\bhow (hard|long|tightly|high|low|am i holding)\b", q):
             return
         if not label or recall_question(q) or change_question(q):
             return
@@ -41,12 +55,14 @@ class VisualMemory:
                 if label.lower() != "yes" or not match:
                     return
                 label = match.group(1)
-            fact = Fact("What object is the person holding in their hand?", label, "object")
+            open_question = re.match(r"\s*(?:(?:what|which)\b|(?:please )?(?:identify|name)\b|tell me (?:what|which)\b)", q)
+            prompt = question if open_question else "What am I holding?"
+            fact = Fact(prompt, label, "object")
         else:
             return
         self.remember(fact)
 
     def remember(self, fact):
-        if self.current and self.current.label.casefold() != fact.label.casefold():
+        if self.current and label_key(self.current.label) != label_key(fact.label):
             self.previous = self.current
         self.current = fact

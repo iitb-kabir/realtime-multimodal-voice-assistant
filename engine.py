@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from transformers import (AutoProcessor, AutoModelForVision2Seq, WhisperForConditionalGeneration,
-                          WhisperProcessor, TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList)
+                          WhisperConfig, WhisperProcessor, TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList)
+from visual_memory import change_question, compare_labels
 
 ROOT = Path(__file__).resolve().parent
 
@@ -48,9 +49,14 @@ class Engine:
         self.dtype = torch.float16
         self.processor = AutoProcessor.from_pretrained(ROOT / "vision", do_image_splitting=False)
         self.model = AutoModelForVision2Seq.from_pretrained(ROOT / "vision", torch_dtype=self.dtype).to(self.device).eval()
-        asr_dir = ROOT / os.environ.get("ASR_DIR", "asr-base-en")
+        asr_dir = (ROOT / os.environ.get("ASR_DIR", "asr-base-en")).resolve()
+        asr_config = WhisperConfig.from_pretrained(asr_dir)
+        asr_identity = asr_config.name_or_path or asr_config.model_type
         self.asr_processor = WhisperProcessor.from_pretrained(asr_dir)
-        self.asr = WhisperForConditionalGeneration.from_pretrained(asr_dir, torch_dtype=self.dtype).to(self.device).eval()
+        self.asr = WhisperForConditionalGeneration.from_pretrained(
+            asr_dir, config=asr_config, dtype=self.dtype).to(self.device).eval()
+        print(f"Whisper checkpoint {asr_dir} ({asr_identity}, "
+              f"{asr_config.encoder_layers} encoder / {asr_config.decoder_layers} decoder layers)", flush=True)
         self.tts = Flite()
         self.lock = threading.Lock()
         self.asr_lock = threading.Lock()
@@ -84,8 +90,9 @@ class Engine:
             context = "\n".join(f"User: {q}\nAssistant: {a}" for q, a in history)
             comparison = re.search(r"\b(changed?|before|earlier|previous\w*|used to|instead|different|last object)\b", question, re.I)
             followup = re.search(r"\b(it|that|those|again|you said|what about)\b", question, re.I)
-            if recall:
-                answer = f"Earlier: {recall.label}."
+            if recall or (anchor is None and change_question(question)):
+                answer = (f"Earlier: {recall.label}." if recall else
+                          "Show me the first object and ask what you're holding. Then swap it and ask what changed.")
                 audio = self.tts.speak(answer)
                 if not stop.is_set():
                     emit("text", text=answer)
@@ -148,12 +155,8 @@ class Engine:
                         phrase = ""
                 if paired and not stop.is_set():
                     current = "".join(pieces).strip()
-                    previous = previous_answer.strip().rstrip(".!?")
                     if current:
-                        if previous.casefold() == current.rstrip(".!?").casefold():
-                            phrase = f"I still see the same thing: {current}"
-                        else:
-                            phrase = f"Before: {previous}. Now: {current}"
+                        phrase = compare_labels(previous_answer, current)
                         pieces = [phrase]
                         emit("text", text=phrase)
                 if phrase.strip() and not stop.is_set():
