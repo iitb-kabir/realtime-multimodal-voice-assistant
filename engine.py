@@ -73,7 +73,7 @@ class Engine:
         return self.asr_processor.batch_decode(ids, skip_special_tokens=True)[0].strip()
 
     @torch.inference_mode()
-    def answer(self, question, images, history, stop, emit, anchor=None, recall=None):
+    def answer(self, question, images, history, stop, emit, anchor=None, recall=None, record_views=None):
         with self.lock:
             if stop.is_set():
                 return None
@@ -112,6 +112,8 @@ class Engine:
             wrapper = (processor.fake_image_token + processor.global_image_tag +
                        processor.image_token * processor.image_seq_len + processor.fake_image_token)
             inputs = processor.tokenizer(prompt.replace(processor.image_token, wrapper), return_tensors="pt").to(self.device)
+            if record_views:
+                record_views(len(images))
             inputs["image_hidden_states"] = torch.cat(images)
             streamer = TextIteratorStreamer(self.processor.tokenizer, skip_prompt=True, skip_special_tokens=True)
             errors = queue.Queue()

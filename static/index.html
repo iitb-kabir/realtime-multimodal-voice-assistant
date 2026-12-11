@@ -6,60 +6,708 @@
   <title>Camera Voice Assistant</title>
   <script src="/static/app.js" defer></script>
   <style>
+    :root {
+      --bg: #07080d;
+      --panel: rgba(16, 19, 28, 0.74);
+      --panel-strong: rgba(22, 26, 38, 0.88);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-soft: rgba(255, 255, 255, 0.055);
+      --text: #f3f5fa;
+      --text-muted: #98a2b3;
+      --text-dim: #5d6679;
+      --accent: #34d399;
+      --accent-2: #2dd4bf;
+      --listening: #38bdf8;
+      --answering: #a78bfa;
+      --danger: #fb7185;
+      --mic: 0;
+      --shadow: 0 28px 70px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    }
+
     * { box-sizing: border-box; }
+
     body {
-      margin: 0; background: #101714; color: #eff5ef;
-      font: 1rem/1.5 system-ui, sans-serif;
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font: 0.95rem/1.55 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(52rem 34rem at 14% -6%, rgba(99, 102, 241, 0.16), transparent 62%),
+        radial-gradient(46rem 32rem at 88% 8%, rgba(45, 212, 191, 0.11), transparent 60%),
+        radial-gradient(40rem 28rem at 52% 108%, rgba(56, 189, 248, 0.08), transparent 62%);
+      -webkit-font-smoothing: antialiased;
     }
-    main { width: min(58rem, 100% - 2rem); margin: 3rem auto; }
-    h1 { margin: 0 0 1rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
-    h2 { margin: 0 0 .65rem; font-size: 1.1rem; }
-    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-bottom: 1.25rem; }
+
+    main {
+      width: min(70rem, 100% - 2.5rem);
+      margin: 0 auto;
+      padding: 1.35rem 0 1.75rem;
+      display: grid;
+      gap: 1.1rem;
+    }
+
+    /* Clean borderless top bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.25rem 0.15rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 2.5rem;
+      height: 2.5rem;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      border-radius: 0.8rem;
+      background: linear-gradient(145deg, rgba(52, 211, 153, 0.22), rgba(99, 102, 241, 0.22));
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+      color: #e6fff7;
+    }
+
+    .brand-text h1 {
+      margin: 0;
+      font-size: clamp(1.2rem, 2.4vw, 1.42rem);
+      font-weight: 680;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      background: linear-gradient(180deg, #ffffff 0%, #cfd6e6 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .brand-text p {
+      margin: 0.15rem 0 0;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.7rem;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.48rem 0.9rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(16, 19, 28, 0.72);
+      backdrop-filter: blur(12px);
+      font-size: 0.83rem;
+      font-weight: 560;
+      color: var(--text-muted);
+      transition: all 0.22s ease;
+    }
+
+    .status-dot {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 50%;
+      background: var(--text-dim);
+      transition: all 0.22s ease;
+    }
+
+    #status {
+      margin: 0;
+      max-width: 18rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    body[data-state="ready"] .status-pill {
+      color: #a7f3d0;
+      border-color: rgba(52, 211, 153, 0.32);
+      background: rgba(52, 211, 153, 0.1);
+    }
+    body[data-state="ready"] .status-dot {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.22);
+    }
+
+    body[data-state="listening"] .status-pill {
+      color: #bae6fd;
+      border-color: rgba(56, 189, 248, 0.42);
+      background: rgba(56, 189, 248, 0.13);
+    }
+    body[data-state="listening"] .status-dot {
+      background: var(--listening);
+      animation: pulse-sky 1.2s ease-out infinite;
+    }
+
+    body[data-state="answering"] .status-pill {
+      color: #ddd6fe;
+      border-color: rgba(167, 139, 250, 0.42);
+      background: rgba(167, 139, 250, 0.14);
+    }
+    body[data-state="answering"] .status-dot {
+      background: var(--answering);
+      animation: pulse-violet 1.1s ease-out infinite;
+    }
+
+    body[data-state="error"] .status-pill {
+      color: #fecdd3;
+      border-color: rgba(251, 113, 133, 0.4);
+      background: rgba(251, 113, 133, 0.12);
+    }
+    body[data-state="error"] .status-dot { background: var(--danger); }
+
     button {
-      border: 0; border-radius: .55rem; padding: .65rem 1rem;
-      background: #b9ecab; color: #142519; font: inherit; font-weight: 650;
+      border: 0;
+      font: inherit;
+      font-weight: 620;
       cursor: pointer;
+      transition: transform 0.14s ease, filter 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
     }
-    button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
-    #status { margin: 0; color: #c5d3c8; }
-    .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-    video, section { border: 1px solid #34463a; border-radius: .75rem; }
+    button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    #toggle {
+      padding: 0.58rem 1.25rem;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #6ee7b7 0%, #2dd4bf 100%);
+      color: #041d16;
+      font-size: 0.9rem;
+      box-shadow: 0 8px 26px rgba(45, 212, 191, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+    #toggle:hover:not(:disabled) {
+      filter: brightness(1.06);
+      box-shadow: 0 10px 30px rgba(45, 212, 191, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+
+    body[data-running="true"] #toggle {
+      background: rgba(251, 113, 133, 0.14);
+      color: #fecdd3;
+      border: 1px solid rgba(251, 113, 133, 0.38);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+    }
+    body[data-running="true"] #toggle:hover:not(:disabled) {
+      background: rgba(251, 113, 133, 0.22);
+    }
+
+    /* Stage */
+    .panels {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+      gap: 1.15rem;
+      align-items: stretch;
+    }
+
+    .card {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 1.35rem;
+      background: var(--panel);
+      backdrop-filter: blur(20px);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      transition: border-color 0.24s ease, box-shadow 0.24s ease;
+    }
+
+    body[data-state="listening"] .video-card {
+      border-color: rgba(56, 189, 248, 0.55);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 0 42px rgba(56, 189, 248, 0.14), var(--shadow);
+    }
+
+    body[data-state="answering"] .response-card {
+      border-color: rgba(167, 139, 250, 0.46);
+      box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.22), 0 0 42px rgba(167, 139, 250, 0.12), var(--shadow);
+    }
+
+    /* Camera viewport */
+    .video-card {
+      display: flex;
+      flex-direction: column;
+      background: #05070c;
+    }
+
+    .video-stage {
+      position: relative;
+      flex: 1;
+      aspect-ratio: 4 / 3;
+      background:
+        radial-gradient(circle at 50% 48%, rgba(99, 102, 241, 0.12), transparent 58%),
+        radial-gradient(circle at 50% 48%, rgba(45, 212, 191, 0.06), transparent 72%),
+        #05070c;
+    }
+
     video {
-      display: block; width: 100%; aspect-ratio: 4 / 3;
-      background: #090e0b; object-fit: contain;
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
     }
-    section { min-width: 0; padding: 1rem; background: #1a241d; }
-    #response { margin: 0; min-height: 4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-    dl { margin: 1rem 0 0; padding-top: .75rem; border-top: 1px solid #34463a; }
-    dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
-    dt { color: #c5d3c8; }
-    dd { margin: 0; font-variant-numeric: tabular-nums; }
-    @media (max-width: 40rem) {
-      main { margin: 1.5rem auto; }
+
+    /* Viewfinder corner brackets */
+    .reticle {
+      position: absolute;
+      inset: 1rem;
+      pointer-events: none;
+      opacity: 0.45;
+      transition: opacity 0.25s ease;
+    }
+    body[data-running="true"] .reticle { opacity: 0.25; }
+    .reticle span {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-color: rgba(255, 255, 255, 0.45);
+      border-style: solid;
+      border-width: 0;
+    }
+    .reticle .tl { top: 0; left: 0; border-top-width: 1.5px; border-left-width: 1.5px; border-top-left-radius: 4px; }
+    .reticle .tr { top: 0; right: 0; border-top-width: 1.5px; border-right-width: 1.5px; border-top-right-radius: 4px; }
+    .reticle .bl { bottom: 0; left: 0; border-bottom-width: 1.5px; border-left-width: 1.5px; border-bottom-left-radius: 4px; }
+    .reticle .br { bottom: 0; right: 0; border-bottom-width: 1.5px; border-right-width: 1.5px; border-bottom-right-radius: 4px; }
+
+    .video-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.8rem;
+      padding: 1.75rem;
+      text-align: center;
+      pointer-events: none;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    .lens-badge {
+      width: 4.1rem;
+      height: 4.1rem;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03));
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5), 0 0 36px rgba(99, 102, 241, 0.16);
+      color: #cfd8ea;
+    }
+
+    .video-placeholder strong {
+      font-size: 1.02rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .video-placeholder span {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      max-width: 18.5rem;
+      line-height: 1.45;
+    }
+
+    body[data-running="true"] .video-placeholder {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+
+    .video-hud {
+      position: absolute;
+      top: 0.9rem;
+      left: 0.9rem;
+      right: 0.9rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+    }
+
+    .hud-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      padding: 0.3rem 0.68rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 680;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: rgba(7, 8, 13, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: var(--text-muted);
+      backdrop-filter: blur(10px);
+    }
+
+    .hud-tag::before {
+      content: "";
+      width: 0.42rem;
+      height: 0.42rem;
+      border-radius: 50%;
+      background: var(--text-dim);
+    }
+
+    body[data-running="true"] .hud-tag {
+      color: #f8fafc;
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    body[data-running="true"] .hud-tag::before {
+      background: #ef4444;
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.85);
+    }
+
+    /* Live mic meter inside camera HUD */
+    .mic-meter {
+      display: inline-flex;
+      align-items: center;
+      gap: 2.5px;
+      padding: 0.36rem 0.62rem;
+      border-radius: 999px;
+      background: rgba(7, 8, 13, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(10px);
+      height: 1.55rem;
+      opacity: 0.45;
+      transition: opacity 0.2s ease, border-color 0.2s ease;
+    }
+    body[data-running="true"] .mic-meter { opacity: 1; }
+    body[data-state="listening"] .mic-meter { border-color: rgba(56, 189, 248, 0.45); }
+
+    .mic-meter span {
+      width: 2.5px;
+      border-radius: 2px;
+      background: var(--text-muted);
+      transition: height 0.06s linear, background 0.2s ease;
+    }
+    body[data-state="listening"] .mic-meter span { background: var(--listening); }
+    .mic-meter span:nth-child(1) { height: calc(4px + var(--mic) * 6px); }
+    .mic-meter span:nth-child(2) { height: calc(4px + var(--mic) * 11px); }
+    .mic-meter span:nth-child(3) { height: calc(4px + var(--mic) * 13px); }
+    .mic-meter span:nth-child(4) { height: calc(4px + var(--mic) * 9px); }
+
+    /* Conversation panel — clean flat hierarchy, no nested boxes */
+    .response-card {
+      padding: 1.35rem 1.4rem 1.1rem;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .turn-section {
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .assistant-section {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 1.05rem 0;
+      min-height: 9rem;
+    }
+
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin: 0 0 0.45rem;
+      font-size: 0.72rem;
+      font-weight: 680;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .label-with-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .label-dot {
+      width: 0.4rem;
+      height: 0.4rem;
+      border-radius: 50%;
+      background: var(--text-dim);
+    }
+    .label-dot.user { background: var(--listening); }
+    .label-dot.ai { background: var(--accent); }
+
+    #heard {
+      display: block;
+      min-height: 1.5rem;
+      color: #e2e8f0;
+      font-size: 0.98rem;
+      font-weight: 520;
+      overflow-wrap: anywhere;
+    }
+
+    #heard:empty::before {
+      content: "Speak naturally or ask below…";
+      color: var(--text-dim);
+      font-weight: 420;
+    }
+
+    #response {
+      margin: 0;
+      flex: 1;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 1.08rem;
+      line-height: 1.65;
+      color: #ffffff;
+      letter-spacing: -0.005em;
+    }
+
+    #response:empty::before {
+      content: "Hold up an object or ask what changed in the scene. Answers stream here with spoken audio.";
+      color: var(--text-dim);
+      font-size: 0.94rem;
+      line-height: 1.55;
+    }
+
+    /* Speaking waveform */
+    .eq {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2.5px;
+      height: 12px;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    .eq span {
+      width: 2.5px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--answering);
+    }
+    body[data-state="answering"] .eq { opacity: 1; }
+    body[data-state="answering"] .eq span:nth-child(1) { animation: eq-bar 0.68s ease-in-out infinite; }
+    body[data-state="answering"] .eq span:nth-child(2) { animation: eq-bar 0.68s ease-in-out 0.18s infinite; }
+    body[data-state="answering"] .eq span:nth-child(3) { animation: eq-bar 0.68s ease-in-out 0.34s infinite; }
+
+    /* Compact inline telemetry strip */
+    dl.metrics {
+      margin: 0;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border-soft);
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+
+    .metric dt {
+      font-size: 0.7rem;
+      letter-spacing: 0.02em;
+      color: var(--text-dim);
+      margin-bottom: 0.15rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .metric dd {
+      margin: 0;
+      font-size: 0.88rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #cbd5e1;
+    }
+
+    /* Sleek pill input bar */
+    #typed-form {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.45rem 0.48rem 0.45rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--panel-strong);
+      backdrop-filter: blur(20px);
+      box-shadow: var(--shadow);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    #typed-form:focus-within {
+      border-color: rgba(52, 211, 153, 0.45);
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.12), var(--shadow);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    #typed {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.95rem;
+      padding: 0.42rem 0;
+    }
+
+    #typed::placeholder { color: var(--text-dim); }
+    #typed:focus { outline: none; }
+
+    #ask-typed {
+      padding: 0.54rem 1.25rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+      font-size: 0.88rem;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    #ask-typed:hover:not(:disabled) {
+      background: linear-gradient(135deg, #6ee7b7 0%, #2dd4bf 100%);
+      color: #041d16;
+      border-color: transparent;
+    }
+
+    @keyframes pulse-sky {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); }
+      70% { box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+
+    @keyframes pulse-violet {
+      0% { box-shadow: 0 0 0 0 rgba(167, 139, 250, 0.6); }
+      70% { box-shadow: 0 0 0 7px rgba(167, 139, 250, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(167, 139, 250, 0); }
+    }
+
+    @keyframes eq-bar {
+      0%, 100% { height: 4px; }
+      50% { height: 12px; }
+    }
+
+    @media (max-width: 54rem) {
+      main { width: min(100% - 1.5rem, 42rem); padding: 1rem 0 1.5rem; }
       .panels { grid-template-columns: 1fr; }
+      dl.metrics { grid-template-columns: 1fr 1fr 1fr; }
+    }
+
+    @media (max-width: 32rem) {
+      dl.metrics { grid-template-columns: 1fr; }
     }
   </style>
 </head>
-<body>
+<body data-state="off" data-running="false">
   <main>
-    <h1>Camera Voice Assistant</h1>
-    <div class="controls">
-      <button type="button" id="toggle">Start camera and mic</button>
-      <p id="status" role="status">Off</p>
-    </div>
-    <form id="typed-form"><label for="typed">Type a question</label> <input id="typed" maxlength="240" placeholder="What changed?" required><button id="ask-typed" disabled>Ask</button></form>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 7l-7 5 7 5V7z"/>
+            <rect x="1" y="5" width="15" height="14" rx="2.5" ry="2.5"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Camera Voice Assistant</h1>
+          <p>Live vision &amp; voice reasoning with instant interruption</p>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="status-pill">
+          <span class="status-dot" aria-hidden="true"></span>
+          <p id="status" role="status">Off</p>
+        </div>
+        <button type="button" id="toggle">Start camera and mic</button>
+      </div>
+    </header>
+
     <div class="panels">
-      <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
-      <section aria-labelledby="response-heading">
-        <p>You asked: <span id="heard" aria-live="polite"></span></p><h2 id="response-heading">Assistant</h2>
-        <p id="response" aria-live="polite"></p>
-        <dl>
-          <div><dt>First WAV received</dt><dd id="first-audio">&mdash;</dd></div>
-          <div><dt>Local playback stopped</dt><dd id="local-cancel">&mdash;</dd></div>
-          <div><dt>Server cancellation confirmed</dt><dd id="server-cancel">&mdash;</dd></div>
+      <div class="card video-card">
+        <div class="video-stage">
+          <video id="preview" autoplay muted playsinline aria-label="Camera preview"></video>
+          <div class="reticle" aria-hidden="true">
+            <span class="tl"></span><span class="tr"></span>
+            <span class="bl"></span><span class="br"></span>
+          </div>
+          <div class="video-placeholder">
+            <div class="lens-badge" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+                <circle cx="12" cy="13" r="3"/>
+              </svg>
+            </div>
+            <strong>Camera preview is off</strong>
+            <span>Click <em>Start camera and mic</em> to stream video and speak hands-free.</span>
+          </div>
+          <div class="video-hud">
+            <span class="hud-tag">Camera</span>
+            <div class="mic-meter" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section class="card response-card" aria-labelledby="response-heading">
+        <div class="turn-section">
+          <div class="section-label">
+            <span class="label-with-dot"><span class="label-dot user" aria-hidden="true"></span>You asked</span>
+          </div>
+          <span id="heard" aria-live="polite"></span>
+        </div>
+
+        <div class="assistant-section">
+          <h2 id="response-heading" class="section-label">
+            <span class="label-with-dot"><span class="label-dot ai" aria-hidden="true"></span>Assistant</span>
+            <span class="eq" aria-hidden="true"><span></span><span></span><span></span></span>
+          </h2>
+          <p id="response" aria-live="polite"></p>
+        </div>
+
+        <dl class="metrics">
+          <div class="metric">
+            <dt>First WAV</dt>
+            <dd id="first-audio">&mdash;</dd>
+          </div>
+          <div class="metric">
+            <dt>Local stop</dt>
+            <dd id="local-cancel">&mdash;</dd>
+          </div>
+          <div class="metric">
+            <dt>Server ack</dt>
+            <dd id="server-cancel">&mdash;</dd>
+          </div>
         </dl>
       </section>
     </div>
+
+    <form id="typed-form">
+      <label for="typed" class="sr-only">Type a question</label>
+      <input id="typed" maxlength="240" placeholder="Type a question instead… e.g. What am I holding? or What changed?" required>
+      <button id="ask-typed" disabled>Ask</button>
+    </form>
   </main>
 </body>
 </html>

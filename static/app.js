@@ -1,6 +1,12 @@
 "use strict";
 const el = id => document.getElementById(id);
 const ms = value => Math.round(value) + " ms";
+const diagnosticMode = new URLSearchParams(location.search).get("diagnostics") === "1";
+const endSilenceBlocks = 16; // 320 ms at 20 ms per microphone block.
+function setStatus(text, state) {
+  el("status").textContent = text;
+  document.body.dataset.state = state;
+}
 let running = false, ctx, media, ws, sampler, frameTimer;
 let typedTurn = -1;
 let turn, speaking, quietBlocks, loudBlocks, floor, lastSpeech, awaitingReply, firstAudio;
@@ -19,7 +25,10 @@ function microphone(pcm) {
   let energy = 0;
   for (const sample of pcm) energy += (sample / 32768) ** 2;
   const rms = Math.sqrt(energy / pcm.length);
+  document.documentElement.style.setProperty("--mic", Math.min(1, rms * 14).toFixed(3));
   const loud = rms > Math.max(.009, floor * 3);
+  // Keep an active turn open for quieter speech without lowering the onset threshold.
+  const voiced = loud || (speaking && rms > Math.max(.0045, floor * 2));
   if (!loud && !speaking) floor = .97 * floor + .03 * rms;
   loudBlocks = loud ? loudBlocks + 1 : 0;
   const data = btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)));
@@ -31,29 +40,31 @@ function microphone(pcm) {
       const onset = now - 40;
       cancelTimes.set(turn, onset);
       stopPlayback();
-      el("local-cancel").textContent = ms(performance.now() - onset);
+      const playbackStop = performance.now() - onset;
+      el("local-cancel").textContent = ms(playbackStop);
       send("cancel", {turn});
+      if (diagnosticMode) send("timing", {turn, playback_stop_ms: playbackStop});
     }
     turn++;
     speaking = true;
     awaitingReply = false;
     firstAudio = true;
+    el("heard").textContent = "";
     el("response").textContent = "";
-    el("status").textContent = "Listening";
+    setStatus("Listening", "listening");
     for (const block of preroll) send("audio", {turn, data:block});
     preroll = [];
   } else {
     send("audio", {turn, data});
   }
-  if (loud) lastSpeech = now;
-  if (loud && quietBlocks >= 2) send("resume", {turn});
-  quietBlocks = loud ? 0 : quietBlocks + 1;
-  if (quietBlocks === 2) { send("preview", {turn}); capture(true); }
-  if (quietBlocks >= 8) {
+  if (voiced) lastSpeech = now;
+  quietBlocks = voiced ? 0 : quietBlocks + 1;
+  if (quietBlocks === 2) capture(true);
+  if (quietBlocks >= endSilenceBlocks) {
     speaking = false;
     awaitingReply = true;
     send("end", {turn});
-    el("status").textContent = "Answering";
+    setStatus("Answering", "answering");
   }
 }
 const canvas = document.createElement("canvas"), thumb = document.createElement("canvas");
@@ -78,20 +89,24 @@ function capture(force = false) {
 function receive(event) {
   const message = JSON.parse(event.data);
   if (message.type === "cancelled" && cancelTimes.has(message.turn)) {
-    el("server-cancel").textContent = ms(performance.now()-cancelTimes.get(message.turn));
+    const cancelAck = performance.now() - cancelTimes.get(message.turn);
+    el("server-cancel").textContent = ms(cancelAck);
+    if (diagnosticMode) send("timing", {turn: message.turn, cancel_ack_ms: cancelAck});
     cancelTimes.delete(message.turn);
   }
   if (message.turn !== turn || !running) return;
   if (message.type === "transcript") el("heard").textContent = message.text;
-  if (message.type === "error") el("status").textContent = message.text;
+  if (message.type === "error") setStatus(message.text, "error");
   if (message.type === "text") el("response").textContent += message.text;
   if (message.type === "done") {
     awaitingReply = false;
-    el("status").textContent = "Ready";
+    setStatus("Ready", "ready");
   }
   if (message.type !== "audio") return;
   if (firstAudio) {
-    el("first-audio").textContent = ms(performance.now()-lastSpeech) + (turn === typedTurn ? " (from typed question)" : "");
+    const firstAudioMs = performance.now() - lastSpeech;
+    el("first-audio").textContent = ms(firstAudioMs) + (turn === typedTurn ? " (from typed question)" : "");
+    if (diagnosticMode) send("timing", {turn, first_audio_ms: firstAudioMs});
     firstAudio = false;
   }
   const currentContext = ctx;
@@ -105,10 +120,12 @@ function receive(event) {
     source.start(nextSound); nextSound += audio.duration;
     sources.add(source);
     source.onended = () => sources.delete(source);
-  }).catch(err => { el("status").textContent = err.message; });
+  }).catch(err => { setStatus(err.message, "error"); });
 }
 async function stop() {
   running = false;
+  document.body.dataset.running = "false";
+  document.documentElement.style.setProperty("--mic", "0");
   el("ask-typed").disabled = true;
   clearInterval(frameTimer);
   sampler?.disconnect();
@@ -118,7 +135,7 @@ async function stop() {
   if (ctx && ctx.state !== "closed") await ctx.close();
   el("preview").srcObject = null;
   el("toggle").textContent = "Start camera and mic";
-  el("status").textContent = "Off";
+  setStatus("Off", "off");
 }
 el("toggle").onclick = async () => {
   el("toggle").disabled = true;
@@ -129,7 +146,7 @@ el("toggle").onclick = async () => {
     media = await navigator.mediaDevices.getUserMedia({video:true, audio:{echoCancellation:true, noiseSuppression:true}});
     el("preview").srcObject = media;
     await el("preview").play();
-    ws = new WebSocket("ws://" + location.host + "/ws");
+    ws = new WebSocket("ws://" + location.host + "/ws" + (diagnosticMode ? "?diagnostics=1" : ""));
     await new Promise((ok, fail)=>{ ws.onopen=ok; ws.onerror=()=>fail(Error("Could not connect to the GPU service")); });
     await ctx.audioWorklet.addModule("/static/mic.js");
     sampler = new AudioWorkletNode(ctx,"microphone");
@@ -138,13 +155,13 @@ el("toggle").onclick = async () => {
     sampler.connect(silent).connect(ctx.destination);
     turn=0; speaking=false; quietBlocks=0; loudBlocks=0; floor=.002; awaitingReply=false;
     preroll=[]; sources=new Set(); nextSound=0; decodeChain=Promise.resolve(); cancelTimes=new Map();
-    previousFrame=null; running=true; typedTurn=-1; el("ask-typed").disabled=false;
+    previousFrame=null; running=true; document.body.dataset.running="true"; typedTurn=-1; el("ask-typed").disabled=false;
     ws.onmessage=receive;
-    ws.onclose=async()=>{ await stop(); el("status").textContent="Disconnected"; };
+    ws.onclose=async()=>{ await stop(); setStatus("Disconnected", "error"); };
     sampler.port.onmessage=e=>microphone(e.data);
     capture(); frameTimer=setInterval(capture,250);
-    el("toggle").textContent="Stop"; el("status").textContent="Ready";
-  } catch (err) { await stop(); el("status").textContent=err.message; }
+    el("toggle").textContent="Stop"; setStatus("Ready", "ready");
+  } catch (err) { await stop(); setStatus(err.message, "error"); }
   finally { el("toggle").disabled=false; }
 };
 
@@ -158,7 +175,7 @@ el("typed-form").onsubmit = event => {
   typedTurn = ++turn;
   firstAudio = true; awaitingReply = true; lastSpeech = performance.now();
   el("response").textContent = ""; el("heard").textContent = question;
-  el("status").textContent = "Answering";
+  setStatus("Answering", "answering");
   capture(true);
   send("question", {turn, text:question});
   el("typed").value = "";

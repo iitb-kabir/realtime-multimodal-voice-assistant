@@ -43,9 +43,10 @@ async def check(url, runs, pcm, realtime, interrupt_audio=False):
                     await asyncio.sleep(.020)
             start = time.perf_counter()
             if realtime:
-                await asyncio.sleep(.040)
-                await ws.send_json(dict(type="preview", turn=turn))
-                await asyncio.sleep(.120)
+                silence = base64.b64encode(bytes(640)).decode()
+                for _ in range(16):
+                    await asyncio.sleep(.020)
+                    await ws.send_json(dict(type="audio", turn=turn, data=silence))
             endpoint = time.perf_counter()
             await ws.send_json(dict(type="end", turn=turn))
             row = dict(turn=turn, expected=color, text="", audio_bytes=0)
@@ -90,7 +91,7 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://127.0.0.1:8765/ws")
     parser.add_argument("--fixture", type=Path, help="Read raw mono 16 kHz little-endian int16 question")
     parser.add_argument("--write-fixture", type=Path)
-    parser.add_argument("--realtime", action="store_true", help="Replay at microphone speed with 160 ms of endpoint delay")
+    parser.add_argument("--realtime", action="store_true", help="Replay at microphone speed with 320 ms of trailing silence")
     parser.add_argument("--question", default="What color is the square?")
     parser.add_argument("--interrupt-after-audio", action="store_true")
     args = parser.parse_args()
